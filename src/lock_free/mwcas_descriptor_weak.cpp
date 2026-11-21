@@ -38,9 +38,9 @@
 // |     63     |       62-50       |      49-47     |         46-0       |
 // | MwCAS Flag | Reference Counter | Begin Position | Descriptor Address |
 
-//                   Bit allocation of an actual value.
-//          |           63           |  62-(N+1) |     N-0      |
-//          | Version Confirmed Flag |  Version  | Actual Value |
+//              Bit allocation of an actual value.
+//          |     63     |  62-(N+1) |     N-0      |
+//          | MwCAS Flag |  Version  | Actual Value |
 
 namespace dbgroup::atomic::mwcas::lock_free
 {
@@ -211,18 +211,11 @@ MwCASDescriptorWeak::MwCASInternal(  //
 
   const auto succeeded = (cur_stat == kSucceeded);
   bool referred = false;
-  if (succeeded) {
-    for (size_t i = 0; i < target_cnt_; ++i) {
-      auto& target = targets_[i];
-      const auto ver = (target.old_val + kVersionUnit) & kVersionMask;
-      referred = Finalize(base_addr, target, (target.new_val | ver)) || referred;
-    }
-  } else {
-    for (size_t i = 0; i < target_cnt_; ++i) {
-      auto& target = targets_[i];
-      const auto val = target.old_val & kVerAndValMask;
-      referred = Finalize(base_addr, target, val) || referred;
-    }
+  for (size_t i = 0; i < target_cnt_; ++i) {
+    auto& target = targets_[i];
+    const auto ver = (target.old_val + kVersionUnit) & kVersionMask;
+    const auto val = succeeded ? target.new_val : (target.old_val & kValueMask);
+    referred = Finalize(base_addr, target, (val | ver)) || referred;
   }
 
   return std::pair{succeeded, referred};
