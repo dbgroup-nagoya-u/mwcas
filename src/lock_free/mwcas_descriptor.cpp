@@ -254,9 +254,9 @@ MwCASDescriptor::MwCASInternal(  //
     }
 
     // set a linearization point
-    cur_stat = stat_.load(kRelaxed);
+    cur_stat = stat_.load(kAcquire);
     if (cur_stat == kUndecided
-        && stat_.compare_exchange_strong(cur_stat, stat, kRelaxed, kRelaxed)) {
+        && stat_.compare_exchange_strong(cur_stat, stat, kRelease, kAcquire)) {
       cur_stat = stat;
     }
   }
