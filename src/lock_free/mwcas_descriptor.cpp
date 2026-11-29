@@ -323,6 +323,7 @@ MwCASDescriptor::CompletedDescriptors::Retire(  //
   if (desc_deq_.size() >= kMaxReusableDescriptors) {
     PassExpiredToGC();
   }
+  std::atomic_thread_fence(kSeqCst);
   desc_deq_.emplace_back(desc, _gc->GetCurrentEpoch());
 }
 
