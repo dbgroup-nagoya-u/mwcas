@@ -236,15 +236,20 @@ MwCASDescriptor::MwCASInternal(  //
       const auto expected = target.old_val;
       const auto fence = target.fence;
       auto word = addr->load(kRelaxed);
+      while (true) {
+        // try to embed the descriptor
+        std::atomic_thread_fence(kRelease);
+        if (word == expected && addr->compare_exchange_strong(word, desc_addr, fence, kRelaxed)) {
+          word = desc_addr;
+          break;
+        }
+        // the word has a different value or this descriptor embedded by another thread
+        if ((word & kMwCASFlag) == 0 || (word & kDescMask) == base_addr) break;
 
-      // try to embed the descriptor
-      std::atomic_thread_fence(kRelease);
-      if (word == expected && addr->compare_exchange_strong(word, desc_addr, fence, kRelaxed)) {
-        if (DetermineThreadId(i, desc_addr)) continue;
-        break;  // this MCAS has been completed
+        FollowIfNeeded(addr, word, kRelaxed);
       }
 
-      // check another thread has embedded the descriptor
+      // check this descriptor has been embedded by this thread or another thread
       if ((word & kDescMask) != base_addr) {
         stat = kFailed;
         failed_pos = i;

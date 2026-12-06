@@ -195,7 +195,9 @@ class alignas(kCacheLineSize) MwCASDescriptor
    * @brief Perform a MwCAS operation by using registered targets.
    *
    * @retval true if a MwCAS operation succeeds.
-   * @retval false otherwise.
+   * @retval false if a target word has an unexpected value.
+   * @note This function must be called within an epoch guard because it may
+   * help other MwCAS operations.
    */
   auto MwCAS()  //
       -> bool;
