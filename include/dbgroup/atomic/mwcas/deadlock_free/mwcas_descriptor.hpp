@@ -178,7 +178,7 @@ class alignas(kCacheLineSize) MwCASDescriptor
    *##########################################################################*/
 
   /**
-   * @brief Embed a descriptor into this target address to linearlize MwCAS.
+   * @brief Embed a descriptor into this target address to linearize MwCAS.
    *
    * @param desc_addr The address of this descriptor with a MwCAS flag.
    * @param pos The position of a target word.
