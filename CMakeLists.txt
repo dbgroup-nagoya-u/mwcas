@@ -59,7 +59,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   FetchContent_Declare(
     cpp-utility
     GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/cpp-utility"
-    GIT_TAG "32551c6d394e986508c4f4594d2c8cd3bd947132" # v0.19.0
+    GIT_TAG "daf40ee820032ab2ee459e6f73a09767e737712e" # v0.24.0
   )
   FetchContent_MakeAvailable(cpp-utility)
 
@@ -67,7 +67,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   FetchContent_Declare(
     memory-manager
     GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/memory-manager"
-    GIT_TAG "ef90a32f78ae1bb915ce59aa1a2d0eaab1a838de" # v0.7.0
+    GIT_TAG "0ab87f98a92d3de106dd1ce3fcf5af83a4b65edc" # v0.9.0
   )
   FetchContent_MakeAvailable(memory-manager)
 
