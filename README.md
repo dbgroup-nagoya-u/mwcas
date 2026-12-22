@@ -171,9 +171,9 @@ This code will output the following results.
 
 The lock-free implementations manage their descriptors with epoch-based garbage collection, so their usage differs from that of the deadlock-free one as follows.
 
-- Call `StartGC` before performing MwCAS operations and `StopGC` after all the threads that performed the operations exit.
-    - Each thread retains its completed descriptors and releases them when it exits. Thus, if a thread that performed MwCAS operations (e.g., the main thread) outlives garbage collection, the program may crash.
-    - For the same reason, target words must outlive the threads that performed MwCAS operations on them.
+- Call `StartGC` before performing MwCAS operations and `StopGC` after all the threads finish their operations. The threads do not have to exit before `StopGC`.
+    - Release target words after `StopGC`. In particular, `AOPTDescriptor` may leave descriptors in target words even after MwCAS operations finish, and `StopGC` writes final values back to the words.
+    - The maximum number of threads is fixed when `StartGC` is called. If you change it with `dbgroup::thread::IDManager::SetMaxThreadNum`, do so in advance.
 - Keep an epoch guard created by `CreateEpochGuard` while reading targets and performing a MwCAS operation.
 - Get a descriptor with `GetDescriptor` instead of constructing it. The `MwCAS` function takes the ownership of the descriptor, so do not reuse or delete it after the call.
 
@@ -221,7 +221,7 @@ main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
   for (size_t i = 0; i < kThreadNum; ++i) threads.emplace_back(f);
   for (auto&& thread : threads) thread.join();
 
-  // stop garbage collection after all the worker threads exit
+  // stop garbage collection after all the operations finish
   MwCASDescriptor::StopGC();
 
   std::cout << "1st field: " << word_1 << std::endl  //

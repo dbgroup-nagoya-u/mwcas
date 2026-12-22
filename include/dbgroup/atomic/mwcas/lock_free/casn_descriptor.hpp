@@ -23,9 +23,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <memory>
-#include <utility>
 
 // our libraries
 #include <dbgroup/constants.hpp>
@@ -33,9 +31,9 @@
 #include <dbgroup/memory/epoch_based_gc.hpp>
 #include <dbgroup/memory/utility.hpp>
 #include <dbgroup/thread/epoch_guard.hpp>
-#include <dbgroup/types.hpp>
 
 // local sources
+#include "dbgroup/atomic/mwcas/lock_free/retire_list.hpp"
 #include "dbgroup/atomic/mwcas/utility.hpp"
 
 namespace dbgroup::atomic::mwcas::lock_free
@@ -134,7 +132,7 @@ class alignas(kCacheLineSize) CASNDescriptor
   /**
    * @brief Start garbage collection for CASN descriptors.
    *
-   * @param gc_interval Interval for GC in microseconds.
+   * @param gc_interval Interval for GC in milliseconds.
    * @param gc_thread_num The number of worker threads to release garbages.
    * @note This function must be called before performing CASN-based MwCAS.
    */
@@ -145,6 +143,11 @@ class alignas(kCacheLineSize) CASNDescriptor
   /**
    * @brief Stop garbage collection for CASN descriptors.
    *
+   * This function releases all the completed descriptors, including those of
+   * living and exited threads.
+   *
+   * @note Call this function after all the threads finish their operations. The
+   * threads do not have to exit.
    */
   static void StopGC();
 
@@ -274,73 +277,6 @@ class alignas(kCacheLineSize) CASNDescriptor
     std::memory_order fence;
   };
 
-  /**
-   * @brief A class for retaining completed descriptors until stale helpers have
-   * left their epochs.
-   *
-   */
-  class CompletedDescriptors
-  {
-   public:
-    /*########################################################################*
-     * Public constructors and assignment operators
-     *########################################################################*/
-
-    /**
-     * @brief Create a new CompletedDescriptors object.
-     *
-     */
-    constexpr CompletedDescriptors() = default;
-
-    CompletedDescriptors(const CompletedDescriptors&) = delete;
-    CompletedDescriptors(CompletedDescriptors&&) = delete;
-
-    CompletedDescriptors& operator=(const CompletedDescriptors& obj) = delete;
-    CompletedDescriptors& operator=(CompletedDescriptors&&) = delete;
-
-    /*########################################################################*
-     * Public destructors
-     *########################################################################*/
-
-    /**
-     * @brief Destroy the CompletedDescriptors object.
-     *
-     */
-    ~CompletedDescriptors();
-
-    /*########################################################################*
-     * Public utility functions
-     *########################################################################*/
-
-    /**
-     * @brief Register a completed descriptor with the internal list.
-     *
-     * @param desc A completed descriptor.
-     * @note If the number of completed descriptors reaches a certain threshold,
-     * this function invoke the retirement of expired ones.
-     */
-    void Retire(  //
-        CASNDescriptor* desc);
-
-   private:
-    /*########################################################################*
-     * Internal utility functions
-     *########################################################################*/
-
-    /**
-     * @brief Pass the descriptors that no stale helper can reach to GC.
-     *
-     */
-    void PassExpiredToGC();
-
-    /*########################################################################*
-     * Internal member variables
-     *########################################################################*/
-
-    /// @brief Completed descriptors and their completed epochs.
-    std::deque<std::pair<CASNDescriptor*, Serial64_t>> desc_deq_{};
-  };
-
   /*##########################################################################*
    * Internal constants
    *##########################################################################*/
@@ -441,6 +377,9 @@ class alignas(kCacheLineSize) CASNDescriptor
 
   /// @brief A garbage collector for expired descriptors.
   static inline std::unique_ptr<EpochBasedGC> _gc{};  // NOLINT
+
+  /// @brief Completed descriptors that stale helpers may read.
+  static inline RetireLists<CASNDescriptor> _retired{};  // NOLINT
 };
 
 }  // namespace dbgroup::atomic::mwcas::lock_free

@@ -108,7 +108,7 @@ class alignas(kCacheLineSize) MwCASDescriptorWeak
   /**
    * @brief Start garbage collection for this descriptors.
    *
-   * @param gc_interval Interval for GC in microseconds.
+   * @param gc_interval Interval for GC in milliseconds.
    * @param gc_thread_num The number of worker threads to release garbages.
    * @note This function must be called before performing MwCAS.
    */

@@ -21,17 +21,14 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <thread>
 
 // our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
-#include <dbgroup/memory/utility.hpp>
 #include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
@@ -54,12 +51,16 @@ CASNDescriptor::StartGC(  //
     const size_t gc_interval,
     const size_t gc_thread_num)
 {
+  StopGC();
   _gc = std::make_unique<EpochBasedGC>(gc_interval, gc_thread_num, kMaxReusableDescriptors);
+  _retired.Allocate();
 }
 
 void
 CASNDescriptor::StopGC()
 {
+  if (!_gc) return;
+  _retired.ReleaseAll([](CASNDescriptor*) {});
   _gc.reset();
 }
 
@@ -96,12 +97,10 @@ auto
 CASNDescriptor::MwCAS()  //
     -> bool
 {
-  thread_local CompletedDescriptors completed_descriptors{};
-
   // set a memory fence
   stat_.store(kUndecided, kRelease);
   const auto succeeded = MwCASInternal();
-  completed_descriptors.Retire(this);
+  _retired.Retire(this, *_gc, [](CASNDescriptor*) {});
   return succeeded;
 }
 
@@ -247,39 +246,6 @@ CASNDescriptor::CompleteRDCSS(  //
     return;
   }
   CPP_UTILITY_SPINLOCK_HINT
-}
-
-/*############################################################################*
- * Internal classes
- *############################################################################*/
-
-CASNDescriptor::CompletedDescriptors::~CompletedDescriptors()  //
-{
-  while (!desc_deq_.empty()) {
-    PassExpiredToGC();
-    std::this_thread::sleep_for(std::chrono::milliseconds{dbgroup::memory::kDefaultGCTime});
-  }
-}
-
-void
-CASNDescriptor::CompletedDescriptors::Retire(  //
-    CASNDescriptor* const desc)
-{
-  if (desc_deq_.size() >= kMaxReusableDescriptors) {
-    PassExpiredToGC();
-  }
-  std::atomic_thread_fence(kSeqCst);
-  desc_deq_.emplace_back(desc, _gc->GetCurrentEpoch());
-}
-
-void
-CASNDescriptor::CompletedDescriptors::PassExpiredToGC()
-{
-  const auto min_epoch = _gc->GetMinEpoch();
-  while (!desc_deq_.empty() && desc_deq_.front().second < min_epoch) {
-    _gc->AddGarbage<CASNDescriptor>(desc_deq_.front().first);
-    desc_deq_.pop_front();
-  }
 }
 
 }  // namespace dbgroup::atomic::mwcas::lock_free

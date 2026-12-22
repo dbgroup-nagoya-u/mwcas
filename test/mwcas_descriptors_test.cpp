@@ -24,11 +24,14 @@
 // C++ standard libraries
 #include <algorithm>
 #include <array>
+#include <barrier>
 #include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <latch>
 #include <mutex>
+#include <numeric>
 #include <random>
 #include <shared_mutex>
 #include <thread>
@@ -109,19 +112,14 @@ class MwCASDescriptorFixture : public ::testing::Test
       target_fields_[i] = 0UL;
     }
 
-    if constexpr (std::is_same_v<MwCASDesc, AOPT> || std::is_same_v<MwCASDesc, CASN>
-                  || std::is_same_v<MwCASDesc, LFMwCAS> || std::is_same_v<MwCASDesc, LFMwCASWeak>) {
-      MwCASDesc::StartGC();
-    }
+    StartGC();
   }
 
   void
   TearDown() override
   {
-    if constexpr (std::is_same_v<MwCASDesc, AOPT> || std::is_same_v<MwCASDesc, CASN>
-                  || std::is_same_v<MwCASDesc, LFMwCAS> || std::is_same_v<MwCASDesc, LFMwCASWeak>) {
-      MwCASDesc::StopGC();
-    }
+    StopGC();
+    dbgroup::thread::IDManager::SetMaxThreadNum(dbgroup::kMaxThreadCapacity);
   }
 
   /*##########################################################################*
@@ -163,21 +161,144 @@ class MwCASDescriptorFixture : public ::testing::Test
     std::array<T, kMwCASCapacity> fields{};
     fields.fill(old_val);
 
-    // use a worker thread because threads must release their descriptors before GC stops
-    std::thread{[&] {
-      // MwCAS succeeds only when all the targets have expected values
-      EXPECT_TRUE(Swap(fields, old_val, new_val));
-      EXPECT_FALSE(Swap(fields, old_val, new_val));
-    }}.join();
+    // MwCAS succeeds only when all the targets have expected values
+    EXPECT_TRUE(Swap(fields, old_val, new_val));
+    EXPECT_FALSE(Swap(fields, old_val, new_val));
+
+    // targets must outlive GC, which this living thread has used
+    StopGC();
     for (auto& field : fields) {
       EXPECT_TRUE(ReadValue<T>(std::bit_cast<void*>(&field)) == new_val);
     }
   }
 
+  /**
+   * @brief Verify that GC can stop and restart regardless of living threads.
+   *
+   * @param exit_early A flag for letting threads exit while GC is stopping.
+   */
+  void
+  VerifyStopGC(  //
+      const bool exit_early)
+  {
+    constexpr size_t kRepeatNum = 5;
+    const auto targets = GetFixedTargets();
+
+    if (exit_early) {
+      for (size_t i = 0; i < kRepeatNum; ++i) {
+        std::latch finished{static_cast<std::ptrdiff_t>(kTestThreadNum)};
+        std::vector<std::thread> threads{};
+        for (size_t t = 0; t < kTestThreadNum; ++t) {
+          threads.emplace_back([&] {
+            for (size_t j = 0; j < kSmallOpsNum; ++j) MwCAS(targets);
+            finished.count_down();
+          });
+        }
+        finished.wait();
+        StopGC();
+        VerifyRawFields(targets, (i + 1) * kTestThreadNum * kSmallOpsNum);
+        StartGC();
+        for (auto&& t : threads) t.join();
+      }
+    } else {
+      std::barrier sync{static_cast<std::ptrdiff_t>(kTestThreadNum + 1)};
+      std::vector<std::thread> threads{};
+      for (size_t t = 0; t < kTestThreadNum; ++t) {
+        threads.emplace_back([&] {
+          for (size_t i = 0; i < kRepeatNum; ++i) {
+            for (size_t j = 0; j < kSmallOpsNum; ++j) MwCAS(targets);
+            sync.arrive_and_wait();  // finish operations
+            sync.arrive_and_wait();  // wait for GC to restart
+          }
+        });
+      }
+      for (size_t i = 0; i < kRepeatNum; ++i) {
+        sync.arrive_and_wait();
+        StopGC();
+        VerifyRawFields(targets, (i + 1) * kTestThreadNum * kSmallOpsNum);
+        StartGC();
+        sync.arrive_and_wait();
+      }
+      for (auto&& t : threads) t.join();
+    }
+  }
+
+  /**
+   * @brief Verify that threads can take over the descriptors of exited ones.
+   *
+   */
+  void
+  VerifyTakeOver()
+  {
+    constexpr size_t kMaxThreadNum = 8;
+    constexpr size_t kThreadNum = 64;
+    const auto targets = GetFixedTargets();
+
+    // reuse a few thread IDs repeatedly
+    StopGC();
+    dbgroup::thread::IDManager::SetMaxThreadNum(kMaxThreadNum);
+    StartGC();
+    for (size_t i = 0; i < kThreadNum; ++i) {
+      std::thread{[&] {
+        for (size_t j = 0; j < kSmallOpsNum; ++j) MwCAS(targets);
+      }}.join();
+    }
+    StopGC();
+    VerifyRawFields(targets, kThreadNum * kSmallOpsNum);
+  }
+
  private:
+  /*##########################################################################*
+   * Internal constants
+   *##########################################################################*/
+
+  static constexpr size_t kSmallOpsNum = 1000;
+
   /*##########################################################################*
    * Internal utility functions
    *##########################################################################*/
+
+  static void
+  StartGC()
+  {
+    if constexpr (!std::is_same_v<MwCASDesc, DLFMwCAS>) {
+      MwCASDesc::StartGC();
+    }
+  }
+
+  static void
+  StopGC()
+  {
+    if constexpr (!std::is_same_v<MwCASDesc, DLFMwCAS>) {
+      MwCASDesc::StopGC();
+    }
+  }
+
+  static auto
+  GetFixedTargets()  //
+      -> MwCASTargets
+  {
+    MwCASTargets targets(kMwCASCapacity);
+    std::iota(targets.begin(), targets.end(), 0);
+    return targets;
+  }
+
+  /**
+   * @brief Verify that target words have expected values without descriptors.
+   *
+   * @param targets The positions of target words.
+   * @param expected An expected value.
+   */
+  void
+  VerifyRawFields(  //
+      const MwCASTargets& targets,
+      const size_t expected)
+  {
+    for (const auto pos : targets) {
+      EXPECT_EQ(target_fields_[pos] & kMwCASFlag, 0);
+      EXPECT_EQ(ReadValue<Target>(&(target_fields_[pos])), expected);
+    }
+  }
 
   template <class T>
   static auto
@@ -363,6 +484,27 @@ TYPED_TEST(  //
     MwCASWithMultiThreadsCorrectlyIncrementTargets)
 {
   TestFixture::VerifyMwCAS(kTestThreadNum);
+}
+
+TYPED_TEST(  //
+    MwCASDescriptorFixture,
+    GCStopsAndRestartsWithLivingThreads)
+{
+  TestFixture::VerifyStopGC(false);
+}
+
+TYPED_TEST(  //
+    MwCASDescriptorFixture,
+    GCStopsWhileThreadsAreExiting)
+{
+  TestFixture::VerifyStopGC(true);
+}
+
+TYPED_TEST(  //
+    MwCASDescriptorFixture,
+    ThreadsTakeOverDescriptorsOfExitedOnes)
+{
+  TestFixture::VerifyTakeOver();
 }
 
 TYPED_TEST(  //
