@@ -214,6 +214,7 @@ CASNDescriptor::FollowIfNeeded(  //
     const std::memory_order fence)
 {
   if (!PrepareToFollow<kRefCntMask, kRefCntShift, false>(addr, word, fence)) return;
+  AcquireFence(addr);  // synchronize with the embedding to read its targets
 
   // follow the incomplete MwCAS
   auto* const desc = std::bit_cast<CASNDescriptor*>(word & kPtrMask);
@@ -267,6 +268,7 @@ CASNDescriptor::CompletedDescriptors::Retire(  //
   if (desc_deq_.size() >= kMaxReusableDescriptors) {
     PassExpiredToGC();
   }
+  std::atomic_thread_fence(kSeqCst);
   desc_deq_.emplace_back(desc, _gc->GetCurrentEpoch());
 }
 
