@@ -15,13 +15,15 @@
  */
 
 // the corresponding headers
-#include <dbgroup/atomic/mwcas/deadlock_free/mwcas_descriptor.hpp>
-#include <dbgroup/atomic/mwcas/lock_free/aopt_descriptor.hpp>
-#include <dbgroup/atomic/mwcas/lock_free/casn_descriptor.hpp>
-#include <dbgroup/atomic/mwcas/lock_free/mwcas_descriptor.hpp>
-#include <dbgroup/atomic/mwcas/lock_free/mwcas_descriptor_weak.hpp>
+#include "dbgroup/atomic/mwcas/deadlock_free/mwcas_descriptor.hpp"
+#include "dbgroup/atomic/mwcas/lock_free/aopt_descriptor.hpp"
+#include "dbgroup/atomic/mwcas/lock_free/casn_descriptor.hpp"
+#include "dbgroup/atomic/mwcas/lock_free/mwcas_descriptor.hpp"
+#include "dbgroup/atomic/mwcas/lock_free/mwcas_descriptor_weak.hpp"
 
 // C++ standard libraries
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -35,12 +37,14 @@
 // external libraries
 #include <gtest/gtest.h>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/random/zipf.hpp>
+#include <dbgroup/thread/id_manager.hpp>
 
 // local sources
 #include "common.hpp"
+#include "dbgroup/atomic/mwcas/utility.hpp"
 
 namespace dbgroup::atomic::mwcas::test
 {
@@ -230,7 +234,7 @@ class MwCASDescriptorFixture : public ::testing::Test
         MwCASTargets targets{};
         targets.reserve(kMwCASCapacity);
         while (targets.size() < kMwCASCapacity) {
-          size_t idx = zipf_dist_(rand_engine);
+          const size_t idx = zipf_dist_(rand_engine);
           const auto iter = std::find(targets.begin(), targets.end(), idx);
           if (iter == targets.end()) {
             targets.emplace_back(idx);

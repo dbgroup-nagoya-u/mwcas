@@ -25,7 +25,7 @@
 #include <cstdint>
 #include <thread>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
 

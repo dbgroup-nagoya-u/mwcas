@@ -29,15 +29,16 @@
 #include <thread>
 #include <utility>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
+#include <dbgroup/memory/utility.hpp>
+#include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
 #include "dbgroup/atomic/mwcas/lock_free/common.hpp"
 #include "dbgroup/atomic/mwcas/utility.hpp"
-#include "dbgroup/memory/utility.hpp"
 
 //                    Bit allocation of a word.
 // |     63     |       62-57       |   56-47  |        46-0        |

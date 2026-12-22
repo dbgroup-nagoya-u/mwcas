@@ -27,11 +27,12 @@
 #include <memory>
 #include <utility>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
 #include <dbgroup/memory/utility.hpp>
 #include <dbgroup/thread/epoch_guard.hpp>
+#include <dbgroup/types.hpp>
 
 // local sources
 #include "dbgroup/atomic/mwcas/utility.hpp"
