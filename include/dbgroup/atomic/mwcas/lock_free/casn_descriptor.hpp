@@ -222,7 +222,8 @@ class alignas(kCacheLineSize) CASNDescriptor
     static_assert(CanMwCAS<T>());
 
     targets_.at(target_cnt_++) =
-        MwCASTarget{static_cast<std::atomic_uint64_t*>(addr), old_val, new_val, fence};
+        MwCASTarget{static_cast<std::atomic_uint64_t*>(addr), std::bit_cast<uint64_t>(old_val),
+                    std::bit_cast<uint64_t>(new_val), fence};
   }
 
   /**

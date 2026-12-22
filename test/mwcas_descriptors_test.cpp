@@ -23,6 +23,8 @@
 
 // C++ standard libraries
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -145,10 +147,80 @@ class MwCASDescriptorFixture : public ::testing::Test
     EXPECT_EQ(kOpsNum * thread_num * kMwCASCapacity, sum);
   }
 
+  /**
+   * @brief Verify that MwCAS can swap values of a given class.
+   *
+   * @tparam T A class of MwCAS targets.
+   * @param old_val An initial value of targets.
+   * @param new_val A value to be written by MwCAS.
+   */
+  template <class T>
+  void
+  VerifySwap(  //
+      const T old_val,
+      const T new_val)
+  {
+    std::array<T, kMwCASCapacity> fields{};
+    fields.fill(old_val);
+
+    // use a worker thread because threads must release their descriptors before GC stops
+    std::thread{[&] {
+      // MwCAS succeeds only when all the targets have expected values
+      EXPECT_TRUE(Swap(fields, old_val, new_val));
+      EXPECT_FALSE(Swap(fields, old_val, new_val));
+    }}.join();
+    for (auto& field : fields) {
+      EXPECT_TRUE(ReadValue<T>(std::bit_cast<void*>(&field)) == new_val);
+    }
+  }
+
  private:
   /*##########################################################################*
    * Internal utility functions
    *##########################################################################*/
+
+  template <class T>
+  static auto
+  ReadValue(             //
+      void* const addr)  //
+      -> T
+  {
+    if constexpr (std::is_same_v<MwCASDesc, LFMwCASWeak>) {
+      return MwCASDesc::template Read<T>(addr).first;
+    } else {
+      return MwCASDesc::template Read<T>(addr);
+    }
+  }
+
+  /**
+   * @brief Swap all the fields at once if they have an expected value.
+   *
+   * @retval true if a MwCAS operation succeeds.
+   * @retval false otherwise.
+   */
+  template <class T>
+  static auto
+  Swap(  //
+      std::array<T, kMwCASCapacity>& fields,
+      const T old_val,
+      const T new_val)  //
+      -> bool
+  {
+    if constexpr (std::is_same_v<MwCASDesc, DLFMwCAS>) {
+      MwCASDesc desc{};
+      for (auto& field : fields) {
+        desc.AddMwCASTarget(std::bit_cast<void*>(&field), old_val, new_val);
+      }
+      return desc.MwCAS();
+    } else {
+      [[maybe_unused]] const auto& guard = MwCASDesc::CreateEpochGuard();
+      auto* const desc = MwCASDesc::GetDescriptor();
+      for (auto& field : fields) {
+        desc->AddMwCASTarget(std::bit_cast<void*>(&field), old_val, new_val);
+      }
+      return desc->MwCAS();
+    }
+  }
 
   void
   MwCAS(  //
@@ -291,6 +363,26 @@ TYPED_TEST(  //
     MwCASWithMultiThreadsCorrectlyIncrementTargets)
 {
   TestFixture::VerifyMwCAS(kTestThreadNum);
+}
+
+TYPED_TEST(  //
+    MwCASDescriptorFixture,
+    MwCASSwapsPointers)
+{
+  uint64_t old_obj{};
+  uint64_t new_obj{};
+  TestFixture::template VerifySwap<uint64_t*>(&old_obj, &new_obj);
+}
+
+TYPED_TEST(  //
+    MwCASDescriptorFixture,
+    MwCASSwapsUserDefinedClasses)
+{
+  MyClass old_val{};
+  MyClass new_val{};
+  old_val = 1UL;
+  new_val = 2UL;
+  TestFixture::template VerifySwap<MyClass>(old_val, new_val);
 }
 
 }  // namespace dbgroup::atomic::mwcas::test
