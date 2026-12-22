@@ -34,6 +34,9 @@ cd mwcas
 - `MWCAS_BUILD_TESTS`: build unit tests if `ON` (default: `OFF`).
 - `DBGROUP_TEST_THREAD_NUM`: The number of threads to run unit tests (default `2`).
 - `DBGROUP_TEST_RANDOM_SEED`: A fixed seed value to reproduce the results of unit tests (default `0`).
+- `MWCAS_TEST_SANITIZER`: Sanitizers for unit tests and their dependencies (default `none`).
+    - `thread`: use ThreadSanitizer. We recommend Clang 18 or later.
+    - `address`: use AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Build and Run Unit Tests
 

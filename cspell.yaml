@@ -28,6 +28,7 @@ words:
   - CASN
   - ctest
   - dbgroup
+  - endforeach
   - endfunction
   - IEICE
   - Ishikawa
@@ -38,6 +39,7 @@ words:
   - MCAS
   - mwcas
   - NEDO
+  - setarch
   - STREQUAL
   - Sugiura
   - transinf
