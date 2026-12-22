@@ -26,13 +26,13 @@
 #include <cstdint>
 #include <memory>
 #include <thread>
-#include <utility>
 
 // external C++ libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
 #include <dbgroup/memory/utility.hpp>
+#include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
 #include "dbgroup/atomic/mwcas/lock_free/common.hpp"
@@ -189,7 +189,7 @@ CASNDescriptor::RDCSS(  //
   auto cur = target.addr->load(kRelaxed);
   while (true) {
     if (cur & kRDCSSFlag) {
-      CompleteRDCSS(cur);
+      CompleteRDCSS(target.addr, cur);
       continue;
     }
     if (cur != target.old_val) return cur;
@@ -222,10 +222,11 @@ CASNDescriptor::FollowIfNeeded(  //
 
 void
 CASNDescriptor::CompleteRDCSS(  //
+    std::atomic_uint64_t* const addr,
     uint64_t& rdcss_addr)
 {
   // synchronize with the release CAS that installed the RDCSS descriptor
-  std::atomic_thread_fence(kAcquire);
+  AcquireFence(addr);
 
   const auto pos_bit = rdcss_addr & kCntMask;
   const auto* const rdcss = std::bit_cast<RDCSSDescriptor*>(rdcss_addr & kPtrMask);

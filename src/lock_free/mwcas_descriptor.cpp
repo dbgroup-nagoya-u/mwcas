@@ -32,6 +32,8 @@
 #include <dbgroup/lock/utility.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
 #include <dbgroup/memory/utility.hpp>
+#include <dbgroup/thread/epoch_guard.hpp>
+#include <dbgroup/thread/id_manager.hpp>
 
 // local sources
 #include "dbgroup/atomic/mwcas/lock_free/common.hpp"
@@ -162,7 +164,7 @@ MwCASDescriptor::FollowIfNeeded(  //
     const std::memory_order fence)
 {
   if (!PrepareToFollow<kCntMask, kCntShift, true>(addr, word, fence)) return;
-  std::atomic_thread_fence(kAcquire);  // synchronize with the embedding to read its targets
+  AcquireFence(addr);  // synchronize with the embedding to read its targets
 
   // follow another MwCAS
   auto* const another_desc = std::bit_cast<MwCASDescriptor*>((word & kAddrMask) << kAddrAlignShift);
@@ -238,7 +240,7 @@ MwCASDescriptor::MwCASInternal(  //
       auto word = addr->load(kRelaxed);
       while (true) {
         // try to embed the descriptor
-        std::atomic_thread_fence(kRelease);
+        ReleaseFence(addr);
         if (word == expected && addr->compare_exchange_strong(word, desc_addr, fence, kRelaxed)) {
           word = desc_addr;
           break;

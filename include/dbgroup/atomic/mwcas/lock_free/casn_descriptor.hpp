@@ -33,6 +33,7 @@
 #include <dbgroup/memory/epoch_based_gc.hpp>
 #include <dbgroup/memory/utility.hpp>
 #include <dbgroup/thread/epoch_guard.hpp>
+#include <dbgroup/types.hpp>
 
 // local sources
 #include "dbgroup/atomic/mwcas/utility.hpp"
@@ -189,7 +190,7 @@ class alignas(kCacheLineSize) CASNDescriptor
     auto cur = target_addr->load(fence);
     while (true) {
       while (cur & kRDCSSFlag) {
-        CompleteRDCSS(cur);
+        CompleteRDCSS(target_addr, cur);
       }
       if ((cur & kMwCASFlag) == 0) break;
 
@@ -392,9 +393,11 @@ class alignas(kCacheLineSize) CASNDescriptor
   /**
    * @brief Complete a found RDCSS operation.
    *
+   * @param[in] addr The address from which the RDCSS descriptor has been read.
    * @param[in,out] rdcss_addr The address af a target RDCSS descriptor.
    */
   static void CompleteRDCSS(  //
+      std::atomic_uint64_t* addr,
       uint64_t& rdcss_addr);
 
   /**
