@@ -116,7 +116,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   # Build Unit Tests
   #----------------------------------------------------------------------------#
 
-  option(MWCAS_BUILD_TESTS, "Build unit tests for this library" OFF)
+  option(MWCAS_BUILD_TESTS "Build unit tests for this library" OFF)
   if(${MWCAS_BUILD_TESTS})
     enable_testing()
     # include unit tests
