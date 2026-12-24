@@ -23,16 +23,17 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
+#include <memory>
 #include <utility>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
 #include <dbgroup/memory/utility.hpp>
 #include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
+#include "dbgroup/atomic/mwcas/lock_free/retire_list.hpp"
 #include "dbgroup/atomic/mwcas/utility.hpp"
 
 namespace dbgroup::atomic::mwcas::lock_free
@@ -108,7 +109,7 @@ class alignas(kCacheLineSize) MwCASDescriptor
   /**
    * @brief Start garbage collection for this descriptors.
    *
-   * @param gc_interval Interval for GC in microseconds.
+   * @param gc_interval Interval for GC in milliseconds.
    * @param gc_thread_num The number of worker threads to release garbages.
    * @note This function must be called before performing MwCAS.
    */
@@ -119,6 +120,11 @@ class alignas(kCacheLineSize) MwCASDescriptor
   /**
    * @brief Stop garbage collection for this descriptors.
    *
+   * This function releases all the completed descriptors, including those of
+   * living and exited threads.
+   *
+   * @note Call this function after all the threads finish their operations. The
+   * threads do not have to exit.
    */
   static void StopGC();
 
@@ -187,8 +193,9 @@ class alignas(kCacheLineSize) MwCASDescriptor
   {
     static_assert(CanMwCAS<T>());
 
-    new (&(targets_.at(target_cnt_++))) MwCASTarget{static_cast<std::atomic_uint64_t*>(addr),
-                                                    old_val, new_val, fence, kInitialThreadId};
+    new (&(targets_.at(target_cnt_++)))
+        MwCASTarget{static_cast<std::atomic_uint64_t*>(addr), std::bit_cast<uint64_t>(old_val),
+                    std::bit_cast<uint64_t>(new_val), fence, kInitialThreadId};
   }
 
   /**
@@ -242,73 +249,6 @@ class alignas(kCacheLineSize) MwCASDescriptor
 
     /// @brief A thread ID to be compared for verification.
     std::atomic_size_t thread_id;
-  };
-
-  /**
-   * @brief A class for retaining completed descriptors until stale helpers have
-   * left their epochs.
-   *
-   */
-  class CompletedDescriptors
-  {
-   public:
-    /*########################################################################*
-     * Public constructors and assignment operators
-     *########################################################################*/
-
-    /**
-     * @brief Create a new CompletedDescriptors object.
-     *
-     */
-    constexpr CompletedDescriptors() = default;
-
-    CompletedDescriptors(const CompletedDescriptors&) = delete;
-    CompletedDescriptors(CompletedDescriptors&&) = delete;
-
-    CompletedDescriptors& operator=(const CompletedDescriptors& obj) = delete;
-    CompletedDescriptors& operator=(CompletedDescriptors&&) = delete;
-
-    /*########################################################################*
-     * Public destructors
-     *########################################################################*/
-
-    /**
-     * @brief Destroy the CompletedDescriptors object.
-     *
-     */
-    ~CompletedDescriptors();
-
-    /*########################################################################*
-     * Public utility functions
-     *########################################################################*/
-
-    /**
-     * @brief Register a completed descriptor with the internal list.
-     *
-     * @param desc A completed descriptor.
-     * @note If the number of completed descriptors reaches a certain threshold,
-     * this function invoke the retirement of expired ones.
-     */
-    void Retire(  //
-        MwCASDescriptor* desc);
-
-   private:
-    /*########################################################################*
-     * Internal utility functions
-     *########################################################################*/
-
-    /**
-     * @brief Pass the descriptors that no stale helper can reach to GC.
-     *
-     */
-    void PassExpiredToGC();
-
-    /*########################################################################*
-     * Internal member variables
-     *########################################################################*/
-
-    /// @brief Completed descriptors and their completed epochs.
-    std::deque<std::pair<MwCASDescriptor*, Serial64_t>> desc_deq_{};
   };
 
   /*##########################################################################*
@@ -394,6 +334,9 @@ class alignas(kCacheLineSize) MwCASDescriptor
 
   /// @brief A garbage collector for expired descriptors.
   static inline std::unique_ptr<EpochBasedGC> _gc{};  // NOLINT
+
+  /// @brief Completed descriptors that stale helpers may read.
+  static inline RetireLists<MwCASDescriptor> _retired{};  // NOLINT
 };
 
 }  // namespace dbgroup::atomic::mwcas::lock_free

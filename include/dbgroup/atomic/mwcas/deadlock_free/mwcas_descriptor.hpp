@@ -25,7 +25,7 @@
 #include <cstdint>
 #include <thread>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
 
@@ -138,7 +138,8 @@ class alignas(kCacheLineSize) MwCASDescriptor
     static_assert(CanMwCAS<T>());
 
     targets_.at(target_cnt_++) =
-        MwCASTarget{static_cast<std::atomic_uint64_t*>(addr), old_val, new_val, fence};
+        MwCASTarget{static_cast<std::atomic_uint64_t*>(addr), std::bit_cast<uint64_t>(old_val),
+                    std::bit_cast<uint64_t>(new_val), fence};
   }
 
   /**
@@ -178,7 +179,7 @@ class alignas(kCacheLineSize) MwCASDescriptor
    *##########################################################################*/
 
   /**
-   * @brief Embed a descriptor into this target address to linearlize MwCAS.
+   * @brief Embed a descriptor into this target address to linearize MwCAS.
    *
    * @param desc_addr The address of this descriptor with a MwCAS flag.
    * @param pos The position of a target word.

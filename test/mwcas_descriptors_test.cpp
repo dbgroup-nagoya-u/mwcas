@@ -15,16 +15,23 @@
  */
 
 // the corresponding headers
-#include <dbgroup/atomic/mwcas/deadlock_free/mwcas_descriptor.hpp>
-#include <dbgroup/atomic/mwcas/lock_free/aopt_descriptor.hpp>
-#include <dbgroup/atomic/mwcas/lock_free/casn_descriptor.hpp>
-#include <dbgroup/atomic/mwcas/lock_free/mwcas_descriptor.hpp>
-#include <dbgroup/atomic/mwcas/lock_free/mwcas_descriptor_weak.hpp>
+#include "dbgroup/atomic/mwcas/deadlock_free/mwcas_descriptor.hpp"
+#include "dbgroup/atomic/mwcas/lock_free/aopt_descriptor.hpp"
+#include "dbgroup/atomic/mwcas/lock_free/casn_descriptor.hpp"
+#include "dbgroup/atomic/mwcas/lock_free/mwcas_descriptor.hpp"
+#include "dbgroup/atomic/mwcas/lock_free/mwcas_descriptor_weak.hpp"
 
 // C++ standard libraries
+#include <algorithm>
+#include <array>
+#include <barrier>
+#include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <latch>
 #include <mutex>
+#include <numeric>
 #include <random>
 #include <shared_mutex>
 #include <thread>
@@ -35,12 +42,14 @@
 // external libraries
 #include <gtest/gtest.h>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/random/zipf.hpp>
+#include <dbgroup/thread/id_manager.hpp>
 
 // local sources
 #include "common.hpp"
+#include "dbgroup/atomic/mwcas/utility.hpp"
 
 namespace dbgroup::atomic::mwcas::test
 {
@@ -103,19 +112,14 @@ class MwCASDescriptorFixture : public ::testing::Test
       target_fields_[i] = 0UL;
     }
 
-    if constexpr (std::is_same_v<MwCASDesc, AOPT> || std::is_same_v<MwCASDesc, CASN>
-                  || std::is_same_v<MwCASDesc, LFMwCAS> || std::is_same_v<MwCASDesc, LFMwCASWeak>) {
-      MwCASDesc::StartGC();
-    }
+    StartGC();
   }
 
   void
   TearDown() override
   {
-    if constexpr (std::is_same_v<MwCASDesc, AOPT> || std::is_same_v<MwCASDesc, CASN>
-                  || std::is_same_v<MwCASDesc, LFMwCAS> || std::is_same_v<MwCASDesc, LFMwCASWeak>) {
-      MwCASDesc::StopGC();
-    }
+    StopGC();
+    dbgroup::thread::IDManager::SetMaxThreadNum(dbgroup::kMaxThreadCapacity);
   }
 
   /*##########################################################################*
@@ -141,10 +145,203 @@ class MwCASDescriptorFixture : public ::testing::Test
     EXPECT_EQ(kOpsNum * thread_num * kMwCASCapacity, sum);
   }
 
+  /**
+   * @brief Verify that MwCAS can swap values of a given class.
+   *
+   * @tparam T A class of MwCAS targets.
+   * @param old_val An initial value of targets.
+   * @param new_val A value to be written by MwCAS.
+   */
+  template <class T>
+  void
+  VerifySwap(  //
+      const T old_val,
+      const T new_val)
+  {
+    std::array<T, kMwCASCapacity> fields{};
+    fields.fill(old_val);
+
+    // MwCAS succeeds only when all the targets have expected values
+    EXPECT_TRUE(Swap(fields, old_val, new_val));
+    EXPECT_FALSE(Swap(fields, old_val, new_val));
+
+    // targets must outlive GC, which this living thread has used
+    StopGC();
+    for (auto& field : fields) {
+      EXPECT_TRUE(ReadValue<T>(std::bit_cast<void*>(&field)) == new_val);
+    }
+  }
+
+  /**
+   * @brief Verify that GC can stop and restart regardless of living threads.
+   *
+   * @param exit_early A flag for letting threads exit while GC is stopping.
+   */
+  void
+  VerifyStopGC(  //
+      const bool exit_early)
+  {
+    constexpr size_t kRepeatNum = 5;
+    const auto targets = GetFixedTargets();
+
+    if (exit_early) {
+      for (size_t i = 0; i < kRepeatNum; ++i) {
+        std::latch finished{static_cast<std::ptrdiff_t>(kTestThreadNum)};
+        std::vector<std::thread> threads{};
+        for (size_t t = 0; t < kTestThreadNum; ++t) {
+          threads.emplace_back([&] {
+            for (size_t j = 0; j < kSmallOpsNum; ++j) MwCAS(targets);
+            finished.count_down();
+          });
+        }
+        finished.wait();
+        StopGC();
+        VerifyRawFields(targets, (i + 1) * kTestThreadNum * kSmallOpsNum);
+        StartGC();
+        for (auto&& t : threads) t.join();
+      }
+    } else {
+      std::barrier sync{static_cast<std::ptrdiff_t>(kTestThreadNum + 1)};
+      std::vector<std::thread> threads{};
+      for (size_t t = 0; t < kTestThreadNum; ++t) {
+        threads.emplace_back([&] {
+          for (size_t i = 0; i < kRepeatNum; ++i) {
+            for (size_t j = 0; j < kSmallOpsNum; ++j) MwCAS(targets);
+            sync.arrive_and_wait();  // finish operations
+            sync.arrive_and_wait();  // wait for GC to restart
+          }
+        });
+      }
+      for (size_t i = 0; i < kRepeatNum; ++i) {
+        sync.arrive_and_wait();
+        StopGC();
+        VerifyRawFields(targets, (i + 1) * kTestThreadNum * kSmallOpsNum);
+        StartGC();
+        sync.arrive_and_wait();
+      }
+      for (auto&& t : threads) t.join();
+    }
+  }
+
+  /**
+   * @brief Verify that threads can take over the descriptors of exited ones.
+   *
+   */
+  void
+  VerifyTakeOver()
+  {
+    constexpr size_t kMaxThreadNum = 8;
+    constexpr size_t kThreadNum = 64;
+    const auto targets = GetFixedTargets();
+
+    // reuse a few thread IDs repeatedly
+    StopGC();
+    dbgroup::thread::IDManager::SetMaxThreadNum(kMaxThreadNum);
+    StartGC();
+    for (size_t i = 0; i < kThreadNum; ++i) {
+      std::thread{[&] {
+        for (size_t j = 0; j < kSmallOpsNum; ++j) MwCAS(targets);
+      }}.join();
+    }
+    StopGC();
+    VerifyRawFields(targets, kThreadNum * kSmallOpsNum);
+  }
+
  private:
+  /*##########################################################################*
+   * Internal constants
+   *##########################################################################*/
+
+  static constexpr size_t kSmallOpsNum = 1000;
+
   /*##########################################################################*
    * Internal utility functions
    *##########################################################################*/
+
+  static void
+  StartGC()
+  {
+    if constexpr (!std::is_same_v<MwCASDesc, DLFMwCAS>) {
+      MwCASDesc::StartGC();
+    }
+  }
+
+  static void
+  StopGC()
+  {
+    if constexpr (!std::is_same_v<MwCASDesc, DLFMwCAS>) {
+      MwCASDesc::StopGC();
+    }
+  }
+
+  static auto
+  GetFixedTargets()  //
+      -> MwCASTargets
+  {
+    MwCASTargets targets(kMwCASCapacity);
+    std::iota(targets.begin(), targets.end(), 0);
+    return targets;
+  }
+
+  /**
+   * @brief Verify that target words have expected values without descriptors.
+   *
+   * @param targets The positions of target words.
+   * @param expected An expected value.
+   */
+  void
+  VerifyRawFields(  //
+      const MwCASTargets& targets,
+      const size_t expected)
+  {
+    for (const auto pos : targets) {
+      EXPECT_EQ(target_fields_[pos] & kMwCASFlag, 0);
+      EXPECT_EQ(ReadValue<Target>(&(target_fields_[pos])), expected);
+    }
+  }
+
+  template <class T>
+  static auto
+  ReadValue(             //
+      void* const addr)  //
+      -> T
+  {
+    if constexpr (std::is_same_v<MwCASDesc, LFMwCASWeak>) {
+      return MwCASDesc::template Read<T>(addr).first;
+    } else {
+      return MwCASDesc::template Read<T>(addr);
+    }
+  }
+
+  /**
+   * @brief Swap all the fields at once if they have an expected value.
+   *
+   * @retval true if a MwCAS operation succeeds.
+   * @retval false otherwise.
+   */
+  template <class T>
+  static auto
+  Swap(  //
+      std::array<T, kMwCASCapacity>& fields,
+      const T old_val,
+      const T new_val)  //
+      -> bool
+  {
+    if constexpr (std::is_same_v<MwCASDesc, DLFMwCAS>) {
+      MwCASDesc desc{};
+      for (auto& field : fields) {
+        desc.AddMwCASTarget(std::bit_cast<void*>(&field), old_val, new_val);
+      }
+      return desc.MwCAS();
+    } else {
+      [[maybe_unused]] const auto& guard = MwCASDesc::CreateEpochGuard();
+      auto* const desc = MwCASDesc::GetDescriptor();
+      for (auto& field : fields) {
+        desc->AddMwCASTarget(std::bit_cast<void*>(&field), old_val, new_val);
+      }
+      return desc->MwCAS();
+    }
+  }
 
   void
   MwCAS(  //
@@ -230,7 +427,7 @@ class MwCASDescriptorFixture : public ::testing::Test
         MwCASTargets targets{};
         targets.reserve(kMwCASCapacity);
         while (targets.size() < kMwCASCapacity) {
-          size_t idx = zipf_dist_(rand_engine);
+          const size_t idx = zipf_dist_(rand_engine);
           const auto iter = std::find(targets.begin(), targets.end(), idx);
           if (iter == targets.end()) {
             targets.emplace_back(idx);
@@ -287,6 +484,47 @@ TYPED_TEST(  //
     MwCASWithMultiThreadsCorrectlyIncrementTargets)
 {
   TestFixture::VerifyMwCAS(kTestThreadNum);
+}
+
+TYPED_TEST(  //
+    MwCASDescriptorFixture,
+    GCStopsAndRestartsWithLivingThreads)
+{
+  TestFixture::VerifyStopGC(false);
+}
+
+TYPED_TEST(  //
+    MwCASDescriptorFixture,
+    GCStopsWhileThreadsAreExiting)
+{
+  TestFixture::VerifyStopGC(true);
+}
+
+TYPED_TEST(  //
+    MwCASDescriptorFixture,
+    ThreadsTakeOverDescriptorsOfExitedOnes)
+{
+  TestFixture::VerifyTakeOver();
+}
+
+TYPED_TEST(  //
+    MwCASDescriptorFixture,
+    MwCASSwapsPointers)
+{
+  uint64_t old_obj{};
+  uint64_t new_obj{};
+  TestFixture::template VerifySwap<uint64_t*>(&old_obj, &new_obj);
+}
+
+TYPED_TEST(  //
+    MwCASDescriptorFixture,
+    MwCASSwapsUserDefinedClasses)
+{
+  MyClass old_val{};
+  MyClass new_val{};
+  old_val = 1UL;
+  new_val = 2UL;
+  TestFixture::template VerifySwap<MyClass>(old_val, new_val);
 }
 
 }  // namespace dbgroup::atomic::mwcas::test

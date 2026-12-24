@@ -23,9 +23,10 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <utility>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
 #include <dbgroup/memory/utility.hpp>
@@ -107,7 +108,7 @@ class alignas(kCacheLineSize) MwCASDescriptorWeak
   /**
    * @brief Start garbage collection for this descriptors.
    *
-   * @param gc_interval Interval for GC in microseconds.
+   * @param gc_interval Interval for GC in milliseconds.
    * @param gc_thread_num The number of worker threads to release garbages.
    * @note This function must be called before performing MwCAS.
    */
@@ -187,7 +188,8 @@ class alignas(kCacheLineSize) MwCASDescriptorWeak
     static_assert(CanMwCAS<T>());
 
     new (&(targets_.at(target_cnt_++)))
-        MwCASTarget{static_cast<std::atomic_uint64_t*>(addr), old_val, new_val, fence};
+        MwCASTarget{static_cast<std::atomic_uint64_t*>(addr), std::bit_cast<uint64_t>(old_val),
+                    std::bit_cast<uint64_t>(new_val), fence};
   }
 
   /**

@@ -22,18 +22,65 @@
 #include <cstdint>
 #include <thread>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
 
 // local sources
 #include "dbgroup/atomic/mwcas/utility.hpp"
 
+// check whether ThreadSanitizer is enabled
+#if defined(__SANITIZE_THREAD__)
+#define MWCAS_USE_TSAN
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define MWCAS_USE_TSAN
+#endif
+#endif
+
+#ifdef MWCAS_USE_TSAN
+#include <sanitizer/tsan_interface.h>
+#endif
+
 namespace dbgroup::atomic::mwcas::lock_free
 {
 /*############################################################################*
  * Internal utility functions
  *############################################################################*/
+
+/**
+ * @brief Insert an acquire fence after reading a descriptor from an address.
+ *
+ * @param addr The address from which a descriptor has been read.
+ * @note ThreadSanitizer does not support std::atomic_thread_fence, so this
+ * function explicitly tells it the synchronization via the given address.
+ */
+inline void
+AcquireFence(  //
+    [[maybe_unused]] std::atomic_uint64_t* const addr)
+{
+  std::atomic_thread_fence(kAcquire);
+#ifdef MWCAS_USE_TSAN
+  __tsan_acquire(addr);
+#endif
+}
+
+/**
+ * @brief Insert a release fence before embedding a descriptor into an address.
+ *
+ * @param addr The address into which a descriptor will be embedded.
+ * @note ThreadSanitizer does not support std::atomic_thread_fence, so this
+ * function explicitly tells it the synchronization via the given address.
+ */
+inline void
+ReleaseFence(  //
+    [[maybe_unused]] std::atomic_uint64_t* const addr)
+{
+#ifdef MWCAS_USE_TSAN
+  __tsan_release(addr);
+#endif
+  std::atomic_thread_fence(kRelease);
+}
 
 /**
  * @brief Insert back-off and register a follower if needed.

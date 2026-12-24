@@ -21,23 +21,20 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <memory>
-#include <thread>
 #include <utility>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
+#include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
 #include "dbgroup/atomic/mwcas/lock_free/common.hpp"
 #include "dbgroup/atomic/mwcas/utility.hpp"
-#include "dbgroup/memory/utility.hpp"
 
 //                    Bit allocation of a word.
 // |     63     |       62-57       |   56-47  |        46-0        |
@@ -83,12 +80,16 @@ AOPTDescriptor::StartGC(  //
     const size_t gc_interval,
     const size_t gc_thread_num)
 {
+  StopGC();
   _gc = std::make_unique<EpochBasedGC>(gc_interval, gc_thread_num, kMaxReusableDescriptors);
+  _retired.Allocate();
 }
 
 void
 AOPTDescriptor::StopGC()
 {
+  if (!_gc) return;
+  _retired.ReleaseAll([](AOPTDescriptor* const desc) { desc->WriteBack(); });
   _gc.reset();
 }
 
@@ -162,7 +163,6 @@ AOPTDescriptor::MwCASInternal(  //
     const size_t begin_pos)     //
     -> bool
 {
-  thread_local CompletedDescriptors completed_descriptors{};
   const auto base_addr = std::bit_cast<uint64_t>(this) | kMwCASFlag;
 
   // serialize MwCAS operations by embedding a descriptor
@@ -202,68 +202,28 @@ AOPTDescriptor::MwCASInternal(  //
     const auto desired = (mwcas_success) ? kSuccessful : kFailed;
     if (stat_.compare_exchange_strong(expected, desired, kRelaxed, kRelaxed)) {
       // if this thread finalized the descriptor, mark it for reclamation
-      completed_descriptors.RetireForCleanUp(this);
+      _retired.Retire(this, *_gc, [](AOPTDescriptor* const desc) { desc->WriteBack(); });
       expected = desired;
     }
   }
   return expected == kSuccessful;
 }
 
-/*############################################################################*
- * Internal classes
- *############################################################################*/
-
-AOPTDescriptor::CompletedDescriptors::~CompletedDescriptors()  //
-{
-  while (!desc_deq_.empty()) {
-    FinalizeCompletedDescriptors();
-    std::this_thread::sleep_for(std::chrono::milliseconds{dbgroup::memory::kDefaultGCTime});
-  }
-}
-
 void
-AOPTDescriptor::CompletedDescriptors::RetireForCleanUp(  //
-    AOPTDescriptor* const desc)
+AOPTDescriptor::WriteBack()
 {
-  if (desc_deq_.size() >= kMaxReusableDescriptors) {
-    FinalizeCompletedDescriptors();
-  }
-  desc_deq_.emplace_back(desc, _gc->GetCurrentEpoch());
-}
-
-void
-AOPTDescriptor::CompletedDescriptors::FinalizeCompletedDescriptors()
-{
-  const auto min_epoch = _gc->GetMinEpoch();
-  while (!desc_deq_.empty() && desc_deq_.front().second < min_epoch) {
-    auto* const desc = desc_deq_.front().first;
-    desc_deq_.pop_front();
-    const auto desc_addr = std::bit_cast<uint64_t>(desc) | kMwCASFlag;
-    const auto target_num = desc->target_cnt_;
-    if (desc->stat_.load(kRelaxed) == kSuccessful) {
-      for (size_t i = 0; i < target_num; ++i) {
-        auto& target = desc->targets_[i];
-        const auto word_addr = desc_addr | (i << kCntPos);
-        auto cur = target.addr->load(kRelaxed);
-        while ((cur & ~kRefCntMask) == word_addr) {
-          // retry if other threads have incremented the reference counter
-          if (target.addr->compare_exchange_weak(cur, target.new_val, kRelaxed, kRelaxed)) break;
-          CPP_UTILITY_SPINLOCK_HINT
-        }
-      }
-    } else {
-      for (size_t i = 0; i < target_num; ++i) {
-        auto& target = desc->targets_[i];
-        const auto word_addr = desc_addr | (i << kCntPos);
-        auto cur = target.addr->load(kRelaxed);
-        while ((cur & ~kRefCntMask) == word_addr) {
-          // retry if other threads have incremented the reference counter
-          if (target.addr->compare_exchange_weak(cur, target.old_val, kRelaxed, kRelaxed)) break;
-          CPP_UTILITY_SPINLOCK_HINT
-        }
-      }
+  const auto base_addr = std::bit_cast<uint64_t>(this) | kMwCASFlag;
+  const auto succeeded = stat_.load(kRelaxed) == kSuccessful;
+  for (size_t i = 0; i < target_cnt_; ++i) {
+    auto& target = targets_[i];
+    const auto word_addr = base_addr | (i << kCntPos);
+    const auto desired = succeeded ? target.new_val : target.old_val;
+    auto cur = target.addr->load(kRelaxed);
+    while ((cur & ~kRefCntMask) == word_addr) {
+      // retry if other threads have incremented the reference counter
+      if (target.addr->compare_exchange_weak(cur, desired, kRelaxed, kRelaxed)) break;
+      CPP_UTILITY_SPINLOCK_HINT
     }
-    _gc->AddGarbage<AOPTDescriptor>(desc);
   }
 }
 

@@ -13,11 +13,11 @@ env:
 jobs:
   unit_test:
     runs-on: ${{ inputs.os }}
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
     - name: Clone Main Repository
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Create Build Environment
       shell: bash

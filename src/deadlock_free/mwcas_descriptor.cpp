@@ -19,9 +19,11 @@
 
 // C++ standard libraries
 #include <atomic>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
 
