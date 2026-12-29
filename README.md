@@ -245,7 +245,7 @@ In this case, target words contain versions even after MwCAS operations finish, 
 By default, this library only deals with `unsigned long` and pointer types as MwCAS targets. To make your own class the target of MwCAS operations, it must satisfy the following conditions:
 
 1. the byte length of the class is `8` (i.e., `static_assert(sizeof(<your_class>) == 8)`),
-2. at least the most significant bit is reserved for MwCAS and initialized by zeros (`MwCASDescriptorWeak` reserves all the bits other than the lower `MWCAS_VALUE_BIT_NUM` ones),
+2. at least the most significant bit is reserved for MwCAS and initialized by zeros (`CASNDescriptor` reserves the two most significant bits, and `MwCASDescriptorWeak` reserves all the bits other than the lower `MWCAS_VALUE_BIT_NUM` ones),
 3. the class satisfies [the conditions of the std::atomic template](https://en.cppreference.com/w/cpp/atomic/atomic#Primary_template), and
 4. a specialized `CanMwCAS` function is implemented in `dbgroup::atomic::mwcas` namespace and returns `true`.
 
