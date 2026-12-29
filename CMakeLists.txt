@@ -45,6 +45,12 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
     "A back-off time for preventing busy loops [us]."
   )
 
+  option(
+    MWCAS_USE_BACKOFF
+    "Use exponential back-off before helping other MwCAS operations."
+    ON
+  )
+
   #----------------------------------------------------------------------------#
   # Configurations
   #----------------------------------------------------------------------------#
@@ -53,7 +59,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   FetchContent_Declare(
     cpp-utility
     GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/cpp-utility"
-    GIT_TAG "1b790bf1a89cf29b5d759e4dd84ce814e727b06d" # v0.17.1
+    GIT_TAG "daf40ee820032ab2ee459e6f73a09767e737712e" # v0.24.0
   )
   FetchContent_MakeAvailable(cpp-utility)
 
@@ -61,7 +67,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   FetchContent_Declare(
     memory-manager
     GIT_REPOSITORY "https://github.com/dbgroup-nagoya-u/memory-manager"
-    GIT_TAG "5982e394ff15d14db39c8ecd0c4516d65faf4074" # v0.5.1
+    GIT_TAG "0ab87f98a92d3de106dd1ce3fcf5af83a4b65edc" # v0.9.0
   )
   FetchContent_MakeAvailable(memory-manager)
 
@@ -72,6 +78,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   add_library(${PROJECT_NAME} STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/deadlock_free/mwcas_descriptor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lock_free/mwcas_descriptor.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/lock_free/mwcas_descriptor_weak.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lock_free/casn_descriptor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lock_free/aopt_descriptor.cpp"
   )
@@ -91,6 +98,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
     MWCAS_RETRY_THRESHOLD=${MWCAS_RETRY_THRESHOLD}
     MWCAS_BACKOFF_TIME=${MWCAS_BACKOFF_TIME}
     $<$<BOOL:${MWCAS_HAS_SPINLOCK_HINT}>:MWCAS_HAS_SPINLOCK_HINT>
+    MWCAS_USE_BACKOFF=$<BOOL:${MWCAS_USE_BACKOFF}>
   )
   target_include_directories(${PROJECT_NAME} PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -108,7 +116,7 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   # Build Unit Tests
   #----------------------------------------------------------------------------#
 
-  option(MWCAS_BUILD_TESTS, "Build unit tests for this library" OFF)
+  option(MWCAS_BUILD_TESTS "Build unit tests for this library" OFF)
   if(${MWCAS_BUILD_TESTS})
     enable_testing()
     # include unit tests

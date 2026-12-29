@@ -20,6 +20,7 @@ llvm-*,
 -llvm-header-guard,
 misc-*,
 -misc-non-private-member-variables-in-classes,
+-misc-no-recursion,
 modernize-*,
 -modernize-avoid-c-arrays,
 -modernize-loop-convert,
@@ -30,9 +31,10 @@ readability-*,
 -readability-identifier-length,
 -readability-implicit-bool-conversion,
 -readability-redundant-member-init,
-performance-*,'
+performance-*,
+-performance-enum-size,'
 WarningsAsErrors: ''
-HeaderFilterRegex: '.*include/.*'
+HeaderFilterRegex: '.*/include/dbgroup/atomic/mwcas/.*'
 FormatStyle:     none
 CheckOptions:
   - key:             readability-identifier-naming.ClassCase
@@ -47,7 +49,9 @@ CheckOptions:
     value:           CamelCase
   - key:             readability-identifier-naming.MemberCase
     value:           lower_case
-  - key:             readability-identifier-naming.MemberSuffix
+  - key:             readability-identifier-naming.PrivateMemberSuffix
+    value:           _
+  - key:             readability-identifier-naming.ProtectedMemberSuffix
     value:           _
   - key:             readability-identifier-naming.ParameterCase
     value:           lower_case
@@ -56,6 +60,8 @@ CheckOptions:
   - key:             readability-identifier-naming.UnionCase
     value:           CamelCase
   - key:             readability-identifier-naming.VariableCase
+    value:           lower_case
+  - key:             readability-identifier-naming.StaticVariableCase
     value:           lower_case
   - key:             cert-dcl16-c.NewSuffixes
     value:           'L;LL;LU;LLU'

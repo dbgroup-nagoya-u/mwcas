@@ -6,25 +6,26 @@ buildType:
       short: Debug
       long: Include debugging information without optimizations
       buildType: Debug
-    relWithDebInfo:
-      short: RelWithDebInfo
-      long: Perform optimizations and include debugging informatin
+      settings:
+        MWCAS_TEST_SANITIZER: none
+    tsan:
+      short: RelWithDebInfo+TSan
+      long: Perform optimizations with ThreadSanitizer
       buildType: RelWithDebInfo
+      settings:
+        MWCAS_TEST_SANITIZER: thread
+    asan:
+      short: RelWithDebInfo+ASan/UBSan
+      long: Perform optimizations with AddressSanitizer and UndefinedBehaviorSanitizer
+      buildType: RelWithDebInfo
+      settings:
+        MWCAS_TEST_SANITIZER: address
     release:
       short: Release
-      long: Perform optimizations and omit debugging informatin
+      long: Perform optimizations and omit debugging information
       buildType: Release
-
-defaltSettings:
-  default: default
-  description: "Default parameters"
-  choices:
-    default:
-      short: "w/Test"
-      long: "Build unit tests"
       settings:
-        MWCAS_BUILD_TESTS: ON
-        DBGROUP_TEST_RANDOM_SEED: 0
+        MWCAS_TEST_SANITIZER: none
 
 threadNumbers:
   default: 8threads
@@ -40,3 +41,14 @@ threadNumbers:
       long: Use 256 threads for unit tests
       settings:
         DBGROUP_TEST_THREAD_NUM: 256
+
+defaultSettings:
+  default: default
+  description: Default parameters
+  choices:
+    default:
+      short: w/Test
+      long: Build unit tests
+      settings:
+        MWCAS_BUILD_TESTS: ON
+        DBGROUP_TEST_RANDOM_SEED: 0

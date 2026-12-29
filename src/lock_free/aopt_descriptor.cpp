@@ -26,13 +26,23 @@
 #include <memory>
 #include <utility>
 
-// external C++ libraries
+// our libraries
+#include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
+#include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
+#include "dbgroup/atomic/mwcas/lock_free/common.hpp"
 #include "dbgroup/atomic/mwcas/utility.hpp"
 
+//                    Bit allocation of a word.
+// |     63     |       62-57       |   56-47  |        46-0        |
+// | MwCAS Flag | Reference Counter | Position | Descriptor Address |
+//
+
+namespace dbgroup::atomic::mwcas::lock_free
+{
 namespace
 {
 /*############################################################################*
@@ -42,16 +52,25 @@ namespace
 /// @brief The bit position for indicating the original number of a target.
 constexpr uint64_t kCntPos = 47;
 
+/// @brief An offset for right-shifting to extract reference counter.
+constexpr uint64_t kRefCntShift = 57;
+
+/// @brief A constant for incrementing reference counter.
+constexpr uint64_t kRefCntUnit = 1UL << kRefCntShift;
+
 /// @brief A bit mask for extracting pointers.
 constexpr uint64_t kPtrMask = (1UL << kCntPos) - 1UL;
 
 /// @brief A bit mask for extracting the original number of a target.
-constexpr uint64_t kCntMask = ~kPtrMask ^ ::dbgroup::atomic::mwcas::kMwCASFlag;
+constexpr uint64_t kCntMask = (kRefCntUnit - 1UL) ^ kPtrMask;
+
+/// @brief A bit mask for extracting reference counter.
+constexpr uint64_t kRefCntMask = (kMwCASFlag - 1UL) ^ (kCntMask | kPtrMask);
+
+static_assert(kMwCASCapacity <= (kCntMask >> kCntPos) + 1);
 
 }  // namespace
 
-namespace dbgroup::atomic::mwcas::lock_free
-{
 /*############################################################################*
  * Static utilities
  *############################################################################*/
@@ -61,12 +80,16 @@ AOPTDescriptor::StartGC(  //
     const size_t gc_interval,
     const size_t gc_thread_num)
 {
+  StopGC();
   _gc = std::make_unique<EpochBasedGC>(gc_interval, gc_thread_num, kMaxReusableDescriptors);
+  _retired.Allocate();
 }
 
 void
 AOPTDescriptor::StopGC()
 {
+  if (!_gc) return;
+  _retired.ReleaseAll([](AOPTDescriptor* const desc) { desc->WriteBack(); });
   _gc.reset();
 }
 
@@ -101,8 +124,8 @@ AOPTDescriptor::MwCAS()  //
 }
 
 auto
-AOPTDescriptor::ReadInternal(  // NOLINT
-    const std::atomic_uint64_t* const addr,
+AOPTDescriptor::ReadInternal(  //
+    std::atomic_uint64_t* const addr,
     const AOPTDescriptor* const self,
     const std::memory_order fence)  //
     -> std::pair<uint64_t, uint64_t>
@@ -125,6 +148,8 @@ AOPTDescriptor::ReadInternal(  // NOLINT
       break;
     }
 
+    if (!PrepareToFollow<kRefCntMask, kRefCntShift, false>(addr, word, fence)) continue;
+
     // found the incomplete MwCAS
     desc->MwCASInternal(pos + 1);
     CPP_UTILITY_SPINLOCK_HINT
@@ -134,11 +159,10 @@ AOPTDescriptor::ReadInternal(  // NOLINT
 }
 
 auto
-AOPTDescriptor::MwCASInternal(  // NOLINT
+AOPTDescriptor::MwCASInternal(  //
     const size_t begin_pos)     //
     -> bool
 {
-  thread_local CompletedDescriptors completed_descriptors{};
   const auto base_addr = std::bit_cast<uint64_t>(this) | kMwCASFlag;
 
   // serialize MwCAS operations by embedding a descriptor
@@ -149,7 +173,7 @@ AOPTDescriptor::MwCASInternal(  // NOLINT
 
   retry_word:
     auto [cur, value] = ReadInternal(word_desc.addr, this, kRelaxed);
-    if (cur == desc_addr) {
+    if ((cur & ~kRefCntMask) == desc_addr) {
       // this word already points to the right place, move on
       continue;
     }
@@ -178,57 +202,29 @@ AOPTDescriptor::MwCASInternal(  // NOLINT
     const auto desired = (mwcas_success) ? kSuccessful : kFailed;
     if (stat_.compare_exchange_strong(expected, desired, kRelaxed, kRelaxed)) {
       // if this thread finalized the descriptor, mark it for reclamation
-      completed_descriptors.RetireForCleanUp(this);
+      _retired.Retire(this, *_gc, [](AOPTDescriptor* const desc) { desc->WriteBack(); });
       expected = desired;
     }
   }
   return expected == kSuccessful;
 }
 
-/*############################################################################*
- * Internal classes
- *############################################################################*/
-
-AOPTDescriptor::CompletedDescriptors::~CompletedDescriptors()  //
-{
-  FinalizeCompletedDescriptors();
-}
-
 void
-AOPTDescriptor::CompletedDescriptors::RetireForCleanUp(  //
-    AOPTDescriptor* const desc)
+AOPTDescriptor::WriteBack()
 {
-  if (desc_num_ >= kMaxReusableDescriptors) {
-    FinalizeCompletedDescriptors();
-  }
-  desc_arr_[desc_num_++] = desc;
-}
-
-void
-AOPTDescriptor::CompletedDescriptors::FinalizeCompletedDescriptors()
-{
-  for (size_t i = 0; i < desc_num_; ++i) {
-    auto* const desc = desc_arr_[i];
-    const auto desc_addr = std::bit_cast<uint64_t>(desc) | kMwCASFlag;
-    const auto target_num = desc->target_cnt_;
-    if (desc->stat_.load(kRelaxed) == kSuccessful) {
-      for (size_t i = 0; i < target_num; ++i) {
-        auto& target = desc->targets_[i];
-        auto cur = target.addr->load(kRelaxed);
-        if (cur != (desc_addr | (i << kCntPos))) continue;
-        target.addr->compare_exchange_strong(cur, target.new_val, kRelaxed, kRelaxed);
-      }
-    } else {
-      for (size_t i = 0; i < target_num; ++i) {
-        auto& target = desc->targets_[i];
-        auto cur = target.addr->load(kRelaxed);
-        if (cur != (desc_addr | (i << kCntPos))) continue;
-        target.addr->compare_exchange_strong(cur, target.old_val, kRelaxed, kRelaxed);
-      }
+  const auto base_addr = std::bit_cast<uint64_t>(this) | kMwCASFlag;
+  const auto succeeded = stat_.load(kRelaxed) == kSuccessful;
+  for (size_t i = 0; i < target_cnt_; ++i) {
+    auto& target = targets_[i];
+    const auto word_addr = base_addr | (i << kCntPos);
+    const auto desired = succeeded ? target.new_val : target.old_val;
+    auto cur = target.addr->load(kRelaxed);
+    while ((cur & ~kRefCntMask) == word_addr) {
+      // retry if other threads have incremented the reference counter
+      if (target.addr->compare_exchange_weak(cur, desired, kRelaxed, kRelaxed)) break;
+      CPP_UTILITY_SPINLOCK_HINT
     }
-    _gc->AddGarbage<AOPTDescriptor>(desc);
   }
-  desc_num_ = 0;
 }
 
 }  // namespace dbgroup::atomic::mwcas::lock_free

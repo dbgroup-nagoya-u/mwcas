@@ -23,14 +23,17 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <utility>
 
-// external C++ libraries
+// our libraries
+#include <dbgroup/constants.hpp>
 #include <dbgroup/memory/epoch_based_gc.hpp>
 #include <dbgroup/memory/utility.hpp>
 #include <dbgroup/thread/epoch_guard.hpp>
 
 // local sources
+#include "dbgroup/atomic/mwcas/lock_free/retire_list.hpp"
 #include "dbgroup/atomic/mwcas/utility.hpp"
 
 namespace dbgroup::atomic::mwcas::lock_free
@@ -51,6 +54,9 @@ class alignas(kCacheLineSize) MwCASDescriptor
 
   /// @brief Reuse allocated descriptors.
   static constexpr bool kReusePages = true;
+
+  /// @brief No zero-filling.
+  static constexpr size_t kZeroFillSize = 0;
 
   /// @brief The number of retained descriptors in each thread.
   static constexpr size_t kMaxReusableDescriptors = 64;
@@ -103,7 +109,7 @@ class alignas(kCacheLineSize) MwCASDescriptor
   /**
    * @brief Start garbage collection for this descriptors.
    *
-   * @param gc_interval Interval for GC in microseconds.
+   * @param gc_interval Interval for GC in milliseconds.
    * @param gc_thread_num The number of worker threads to release garbages.
    * @note This function must be called before performing MwCAS.
    */
@@ -114,6 +120,11 @@ class alignas(kCacheLineSize) MwCASDescriptor
   /**
    * @brief Stop garbage collection for this descriptors.
    *
+   * This function releases all the completed descriptors, including those of
+   * living and exited threads.
+   *
+   * @note Call this function after all the threads finish their operations. The
+   * threads do not have to exit.
    */
   static void StopGC();
 
@@ -151,7 +162,7 @@ class alignas(kCacheLineSize) MwCASDescriptor
   Read(  //
       void* const addr,
       const std::memory_order fence = std::memory_order_seq_cst)  //
-      -> std::pair<T, T>
+      -> T
   {
     static_assert(CanMwCAS<T>());
 
@@ -160,7 +171,7 @@ class alignas(kCacheLineSize) MwCASDescriptor
     while (word & kMwCASFlag) {
       FollowIfNeeded(target_addr, word, fence);
     }
-    return std::pair{std::bit_cast<T>(word & kValueMask), std::bit_cast<T>(word)};
+    return std::bit_cast<T>(word);
   }
 
   /**
@@ -183,14 +194,17 @@ class alignas(kCacheLineSize) MwCASDescriptor
     static_assert(CanMwCAS<T>());
 
     new (&(targets_.at(target_cnt_++)))
-        MwCASTarget{static_cast<std::atomic_uint64_t*>(addr), old_val, new_val, fence};
+        MwCASTarget{static_cast<std::atomic_uint64_t*>(addr), std::bit_cast<uint64_t>(old_val),
+                    std::bit_cast<uint64_t>(new_val), fence, kInitialThreadId};
   }
 
   /**
    * @brief Perform a MwCAS operation by using registered targets.
    *
    * @retval true if a MwCAS operation succeeds.
-   * @retval false otherwise.
+   * @retval false if a target word has an unexpected value.
+   * @note This function must be called within an epoch guard because it may
+   * help other MwCAS operations.
    */
   auto MwCAS()  //
       -> bool;
@@ -220,7 +234,7 @@ class alignas(kCacheLineSize) MwCASDescriptor
    * @brief A class for representing MwCAS targets.
    *
    */
-  struct alignas(kCacheLineSize / 2) MwCASTarget {
+  struct MwCASTarget {
     /// @brief A target memory address.
     std::atomic_uint64_t* addr;
 
@@ -232,26 +246,17 @@ class alignas(kCacheLineSize) MwCASDescriptor
 
     /// @brief A fence to be inserted when embedding a new value.
     std::memory_order fence;
+
+    /// @brief A thread ID to be compared for verification.
+    std::atomic_size_t thread_id;
   };
 
   /*##########################################################################*
    * Internal constants
    *##########################################################################*/
 
-  /// @brief The begin bit position of versions.
-  static constexpr uint64_t kVersionShift = kValueBitNum;
-
-  /// @brief A unit value for incrementing versions.
-  static constexpr uint64_t kVersionUnit = 1UL << kVersionShift;
-
-  /// @brief A bit mask for extracting actual values.
-  static constexpr uint64_t kValueMask = kVersionUnit - 1UL;
-
-  /// @brief A bit mask for extracting versions and actual values.
-  static constexpr uint64_t kVerAndValMask = ~kMwCASFlag;
-
-  /// @brief A bit mask for extracting versions.
-  static constexpr uint64_t kVersionMask = kVerAndValMask ^ kValueMask;
+  /// @brief An initial thread ID assigned before the target is processed.
+  static constexpr size_t kInitialThreadId = ~0UL;
 
   /*##########################################################################*
    * Internal APIs
@@ -270,17 +275,24 @@ class alignas(kCacheLineSize) MwCASDescriptor
       std::memory_order fence);
 
   /**
-   * @brief Swap an embedded descriptor into a desired value.
+   * @brief Swap an embedded descriptor into a old value.
    *
    * @param desc_addr The address of this descriptor with the flag.
    * @param target A target MwCAS information.
-   * @param desired A desired value to be embedded.
    */
-  static auto Finalize(     //
-      uint64_t desc_addr,   //
-      MwCASTarget& target,  //
-      uint64_t desired)     //
-      -> bool;
+  static auto Abort(       //
+      uint64_t desc_addr,  //
+      MwCASTarget& target) -> bool;
+
+  /**
+   * @brief Swap an embedded descriptor into a new value.
+   *
+   * @param desc_addr The address of this descriptor with the flag.
+   * @param target A target MwCAS information.
+   */
+  static auto Complete(    //
+      uint64_t desc_addr,  //
+      MwCASTarget& target) -> bool;
 
   /**
    * @brief An actual MwCAS procedure.
@@ -292,6 +304,20 @@ class alignas(kCacheLineSize) MwCASDescriptor
   auto MwCASInternal(        //
       size_t begin_pos = 0)  //
       -> std::pair<bool, bool>;
+
+  /**
+   * @brief Determine and verify the thread ID of a target and clean up if it's a duplicated
+   * embedded descriptor.
+   *
+   * @param pos The index of a target.
+   * @param word The value read from the target address.
+   * @retval true if the finalized thread ID matches the embedded thread ID.
+   * @retval false otherwise.
+   */
+  auto DetermineThreadId(  //
+      size_t pos,          //
+      uint64_t word)       //
+      -> bool;
 
   /*##########################################################################*
    * Internal member variables
@@ -308,8 +334,11 @@ class alignas(kCacheLineSize) MwCASDescriptor
 
   /// @brief A garbage collector for expired descriptors.
   static inline std::unique_ptr<EpochBasedGC> _gc{};  // NOLINT
+
+  /// @brief Completed descriptors that stale helpers may read.
+  static inline RetireLists<MwCASDescriptor> _retired{};  // NOLINT
 };
 
 }  // namespace dbgroup::atomic::mwcas::lock_free
 
-#endif  // DBGROUP_ATOMIC_MWCAS_DEADLOCK_FREE_MWCAS_DESCRIPTOR_HPP_
+#endif  // DBGROUP_ATOMIC_MWCAS_LOCK_FREE_MWCAS_DESCRIPTOR_HPP_
