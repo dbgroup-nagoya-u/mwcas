@@ -21,8 +21,8 @@
 #include <cstddef>
 #include <cstdint>
 
-// target library
-#include <dbgroup/atomic/mwcas/utility.hpp>
+// local sources
+#include "dbgroup/atomic/mwcas/utility.hpp"  // IWYU pragma: keep (CanMwCAS is specialized)
 
 /*############################################################################*
  * Global constants

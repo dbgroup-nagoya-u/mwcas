@@ -31,15 +31,11 @@
     "**/.hg": true,
     "**/CVS": true,
     "**/.DS_Store": true,
-    "**/build/vscode/*.*": true,
-    "**/build/vscode/bin": true,
-    "**/build/vscode/CMakeFiles": true,
-    "**/build/vscode/external": true,
-    "**/build/vscode/lib": true,
-    "**/build/vscode/test": true,
-    "**/build/vscode/Testing": true,
-    "**/build/vscode/_deps/*-build": true,
-    "**/build/vscode/_deps/*-subbuild": true,
+    // show only the sources of dependencies in build directories
+    "build/[!v]*": true,
+    "build/vscode/[!_]*": true,
+    "build/vscode/_deps/*-build": true,
+    "build/vscode/_deps/*-subbuild": true,
   },
   "files.watcherExclude": {
     "**/.git/objects/**": true,
@@ -47,6 +43,8 @@
     "**/node_modules/*/**": true,
     "**/.hg/store/**": true,
   },
+  // search files ignored by Git (i.e., the sources of dependencies) as well
+  "search.useIgnoreFiles": false,
   // C/C++ settings
   "C_Cpp.intelliSenseEngine": "disabled",
   "clangd.path": "/usr/bin/clangd",
@@ -58,7 +56,7 @@
   ],
   // unit test settings
   "testMate.cpp.test.runtimeLimit": 60,
-  "testMate.cpp.test.executables": "build/vscode/test/**/*_test",
+  "testMate.cpp.test.executables": "build/vscode/test/*_test",
   // cmake settings
   "[cmake]": {
     "editor.autoIndent": "brackets",
@@ -80,38 +78,6 @@
   "markdown.extension.list.indentationSize": "inherit",
   "markdown.extension.tableFormatter.enabled": false,
   "markdown.extension.toc.levels": "2..3",
-  // extra words for spell checking
-  "cSpell.words": [
-    "alignas",
-    "AOPT",
-    "CASN",
-    "cout",
-    "ctest",
-    "dbgroup",
-    "DCMAKE",
-    "DMWCAS",
-    "endfunction",
-    "endl",
-    "gtest",
-    "IEICE",
-    "iostream",
-    "Ishikawa",
-    "JPNP",
-    "KAKENHI",
-    "linearization",
-    "linearlize",
-    "mwcas",
-    "NCAS",
-    "NOLINT",
-    "pthread",
-    "RDCSS",
-    "STREQUAL",
-    "struct",
-    "Werror",
-    "Wextra",
-    "xmmintrin",
-    "Zipf"
-  ],
   "files.associations": {
     "fstream": "cpp",
     "thread": "cpp",
